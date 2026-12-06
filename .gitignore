@@ -1,0 +1,25 @@
+# Dependencies & Virtual Environments
+node_modules/
+venv/
+.venv/
+omr-engine/venv/
+
+# Build & Python Caches
+dist/
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+
+# Environment & Local Databases
+.env
+.env.*
+!.env.example
+*.db
+*.db-journal
+
+# Logs & OS Artifacts
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

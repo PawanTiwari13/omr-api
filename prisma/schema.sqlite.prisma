@@ -1,0 +1,333 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String           @id @default(uuid())
+  email        String           @unique
+  passwordHash String
+  name         String
+  role         String           @default("STUDENT") // INSTRUCTOR, STUDENT
+  rollNumber   String?          @unique
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  createdExams Exam[]           @relation("ExamCreator")
+  assignments  ExamAssignment[]
+  submissions  Submission[]
+  results      Result[]
+  auditLogs    AuditLog[]
+  omrSheets    OMRSheet[]
+
+  @@index([role])
+}
+
+model Exam {
+  id                 String           @id @default(uuid())
+  title              String
+  code               String           @unique
+  type               String           @default("CUSTOM") // JEE, NEET, CUSTOM
+  description        String?
+  durationMinutes    Int              @default(180)
+  totalQuestions     Int              @default(50)
+  maxMarks           Float            @default(200)
+  passingMarks       Float?
+  status             String           @default("DRAFT") // DRAFT, PUBLISHED, CLOSED
+  startDate          DateTime?
+  submissionDeadline DateTime?
+  creatorId          String
+  creator            User             @relation("ExamCreator", fields: [creatorId], references: [id], onDelete: Cascade)
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  assignments        ExamAssignment[]
+  questionPapers     QuestionPaper[]
+  answerKeys         AnswerKey[]
+  omrTemplates       OMRTemplate[]
+  omrSheets          OMRSheet[]
+  submissions        Submission[]
+  evaluations        Evaluation[]
+  results            Result[]
+
+  @@index([status])
+  @@index([creatorId])
+}
+
+model ExamAssignment {
+  id         String           @id @default(uuid())
+  examId     String
+  studentId  String
+  assignedAt DateTime         @default(now())
+  status     String           @default("PENDING") // PENDING, SUBMITTED, EVALUATED
+
+  exam       Exam             @relation(fields: [examId], references: [id], onDelete: Cascade)
+  student    User             @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([examId, studentId])
+  @@index([studentId])
+}
+
+model QuestionPaper {
+  id           String        @id @default(uuid())
+  examId       String
+  title        String
+  version      Int           @default(1)
+  importMethod String        @default("MANUAL") // MANUAL, PDF, IMAGE, JSON, SCANNER
+  rawContent   String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  exam         Exam          @relation(fields: [examId], references: [id], onDelete: Cascade)
+  questions    Question[]
+
+  @@index([examId])
+}
+
+model Question {
+  id             String        @id @default(uuid())
+  paperId        String
+  questionNumber Int
+  text           String
+  options        String        // JSON string of options [{key: 'A', text: '...'}, ...]
+  correctAnswer  String?       // "A", "B", "C", "D"
+  marks          Float         @default(4.0)
+  negativeMarks  Float         @default(1.0)
+  isBonus        Boolean       @default(false)
+  isDropped      Boolean       @default(false)
+  subject        String        @default("General")
+  imagePath      String?
+
+  paper          QuestionPaper @relation(fields: [paperId], references: [id], onDelete: Cascade)
+
+  @@unique([paperId, questionNumber])
+  @@index([paperId])
+}
+
+model AnswerKey {
+  id               String             @id @default(uuid())
+  examId           String
+  name             String
+  setCode          String             @default("A") // Set A, B, C, D
+  positiveMarks    Float              @default(4.0)
+  negativeMarks    Float              @default(1.0)
+  unansweredMarks  Float              @default(0.0)
+  isActive         Boolean            @default(true)
+  version          Int                @default(1)
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  exam             Exam               @relation(fields: [examId], references: [id], onDelete: Cascade)
+  items            AnswerKeyItem[]
+  versions         AnswerKeyVersion[]
+  evaluations      Evaluation[]
+
+  @@unique([examId, setCode])
+  @@index([examId])
+}
+
+model AnswerKeyItem {
+  id             String    @id @default(uuid())
+  answerKeyId    String
+  questionNumber Int
+  correctAnswer  String    // "A", "B", "C", "D"
+  subject        String    @default("General")
+  positiveMarks  Float     @default(4.0)
+  negativeMarks  Float     @default(1.0)
+  isBonus        Boolean   @default(false)
+  isDropped      Boolean   @default(false)
+
+  answerKey      AnswerKey @relation(fields: [answerKeyId], references: [id], onDelete: Cascade)
+
+  @@unique([answerKeyId, questionNumber])
+  @@index([answerKeyId])
+}
+
+model AnswerKeyVersion {
+  id            String    @id @default(uuid())
+  answerKeyId   String
+  versionNumber Int
+  changedBy     String?
+  changeSummary String?
+  snapshot      String    // JSON stringified items
+  createdAt     DateTime  @default(now())
+
+  answerKey     AnswerKey @relation(fields: [answerKeyId], references: [id], onDelete: Cascade)
+
+  @@index([answerKeyId])
+}
+
+model OMRTemplate {
+  id               String     @id @default(uuid())
+  examId           String
+  name             String
+  questionCount    Int        @default(50)
+  columns          Int        @default(2)
+  bubbleRadius     Float      @default(9.0)
+  rowSpacing       Float      @default(14.0)
+  qrX              Float      @default(460.0)
+  qrY              Float      @default(30.0)
+  cornerMarkers    String     // JSON coordinates of 4 corners
+  layoutConfig     String     // JSON layout rules and bubble center mappings
+  pdfPath          String?
+  previewImagePath String?
+  createdAt        DateTime   @default(now())
+
+  exam             Exam       @relation(fields: [examId], references: [id], onDelete: Cascade)
+  omrSheets        OMRSheet[]
+
+  @@index([examId])
+}
+
+model OMRSheet {
+  id          String      @id @default(uuid())
+  templateId  String
+  examId      String
+  studentId   String?
+  sheetCode   String      @unique // e.g. EXAM-2026-A-001
+  setCode     String      @default("A")
+  qrData      String
+  isPrinted   Boolean     @default(false)
+  createdAt   DateTime    @default(now())
+
+  template    OMRTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  exam        Exam        @relation(fields: [examId], references: [id], onDelete: Cascade)
+  student     User?       @relation(fields: [studentId], references: [id], onDelete: SetNull)
+  submissions Submission[]
+
+  @@index([examId])
+  @@index([studentId])
+}
+
+model Submission {
+  id                String              @id @default(uuid())
+  examId            String
+  studentId         String
+  sheetId           String?
+  originalFilePath  String
+  fileType          String              @default("PDF") // PDF, JPG, PNG
+  fileSize          Int                 @default(0)
+  pageCount         Int                 @default(1)
+  rotationDegrees   Int                 @default(0)
+  detectedSetCode   String?             @default("A")
+  detectedSheetCode String?
+  status            String              @default("PENDING") // PENDING, PROCESSING, EVALUATED, REVIEW_REQUIRED, FAILED
+  failureReason     String?
+  submittedAt       DateTime            @default(now())
+  evaluatedAt       DateTime?
+
+  exam              Exam                @relation(fields: [examId], references: [id], onDelete: Cascade)
+  student           User                @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  sheet             OMRSheet?           @relation(fields: [sheetId], references: [id], onDelete: SetNull)
+  processingJobs    ProcessingJob[]
+  responses         ExtractedResponse[]
+  evaluations       Evaluation[]
+
+  @@unique([examId, studentId])
+  @@index([examId])
+  @@index([studentId])
+  @@index([status])
+}
+
+model ProcessingJob {
+  id               String     @id @default(uuid())
+  submissionId     String
+  status           String     @default("QUEUED") // QUEUED, PROCESSING, COMPLETED, FAILED
+  startedAt        DateTime?
+  completedAt      DateTime?
+  durationMs       Int?
+  rawExtractedData String?    // JSON output from Python engine
+  logOutput        String?
+
+  submission       Submission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+
+  @@index([submissionId])
+}
+
+model ExtractedResponse {
+  id              String     @id @default(uuid())
+  submissionId    String
+  questionNumber  Int
+  detectedAnswer  String?    // "A", "B", "C", "D", "EMPTY", "MULTI", "AMBIGUOUS"
+  confidence      Float      @default(1.0)
+  fillPercentages String     // JSON e.g. {"A": 0.05, "B": 0.88, "C": 0.02, "D": 0.01}
+  status          String     @default("CLEAR") // CLEAR, AMBIGUOUS, REVIEWED, OVERRIDDEN
+  originalAnswer  String?
+  finalAnswer     String?
+  reviewNotes     String?
+
+  submission      Submission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+
+  @@unique([submissionId, questionNumber])
+  @@index([submissionId])
+}
+
+model Evaluation {
+  id              String           @id @default(uuid())
+  submissionId    String
+  examId          String
+  answerKeyId     String
+  totalScore      Float            @default(0.0)
+  maxScore        Float            @default(0.0)
+  percentage      Float            @default(0.0)
+  correctCount    Int              @default(0)
+  incorrectCount  Int              @default(0)
+  unansweredCount Int              @default(0)
+  multipleCount   Int              @default(0)
+  subjectScores   String           // JSON breakdown per subject
+  status          String           @default("DRAFT") // DRAFT, APPROVED, PUBLISHED
+  version         Int              @default(1)
+  evaluatedAt     DateTime         @default(now())
+
+  submission      Submission       @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  exam            Exam             @relation(fields: [examId], references: [id], onDelete: Cascade)
+  answerKey       AnswerKey        @relation(fields: [answerKeyId], references: [id], onDelete: Cascade)
+  results         Result[]
+
+  @@index([submissionId])
+  @@index([examId])
+}
+
+model Result {
+  id               String     @id @default(uuid())
+  examId           String
+  studentId        String
+  evaluationId     String
+  totalScore       Float
+  maxScore         Float
+  percentage       Float
+  rank             Int?
+  percentile       Float?
+  subjectBreakdown String     // JSON breakdown
+  isPublished      Boolean    @default(false)
+  publishedAt      DateTime?
+  createdAt        DateTime   @default(now())
+
+  exam             Exam       @relation(fields: [examId], references: [id], onDelete: Cascade)
+  student          User       @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  evaluation       Evaluation @relation(fields: [evaluationId], references: [id], onDelete: Cascade)
+
+  @@unique([examId, studentId])
+  @@index([examId])
+  @@index([studentId])
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  action    String
+  entity    String
+  entityId  String?
+  details   String?  // JSON
+  ipAddress String?
+  createdAt DateTime @default(now())
+
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([entity])
+}
