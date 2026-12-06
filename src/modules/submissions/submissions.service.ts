@@ -7,6 +7,7 @@ import {
 import { PrismaService } from '../../database/prisma.service';
 import { OMRProcessingService } from '../omr-processing/omr-processing.service';
 import { StorageService } from '../storage/storage.service';
+import { SubmitBlobDto } from './dto/submit-blob.dto';
 import * as path from 'path';
 
 @Injectable()
@@ -153,6 +154,100 @@ export class SubmissionsService {
     };
 
     return this.submitOMRSheet(examId, studentId, fakeFile, rotationDegrees);
+  }
+
+  async submitFromBlob(slugOrExamId: string, studentId: string, dto: SubmitBlobDto) {
+    const examId = await this.prisma.resolveExamId(slugOrExamId);
+    const exam = await this.prisma.exam.findUnique({
+      where: { id: examId },
+      include: { omrTemplates: true },
+    });
+
+    if (!exam) {
+      throw new NotFoundException('Examination not found');
+    }
+
+    if (exam.status !== 'PUBLISHED') {
+      throw new BadRequestException('Submissions are only accepted for PUBLISHED examinations');
+    }
+
+    const assignment = await this.prisma.examAssignment.findUnique({
+      where: { examId_studentId: { examId, studentId } },
+    });
+    if (!assignment) {
+      throw new BadRequestException('You are not assigned to this examination');
+    }
+
+    const existing = await this.prisma.submission.findUnique({
+      where: { examId_studentId: { examId, studentId } },
+    });
+    if (existing && existing.status === 'EVALUATED') {
+      throw new ConflictException('You have already submitted and your sheet has been evaluated');
+    }
+
+    const cleanPath = (dto.blobPath || '').replace(/\\/g, '/').trim();
+    const isSafePrivateProxy =
+      /^storage\/blob\/submissions\/[a-zA-Z0-9._-]+$/i.test(cleanPath) &&
+      !cleanPath.includes('..');
+    const isSafeBlobUrl =
+      /^https:\/\/[a-z0-9-]+\.(?:public|private)\.blob\.vercel-storage\.com\/submissions\/[a-zA-Z0-9._-]+$/i.test(
+        cleanPath,
+      );
+
+    if (!isSafePrivateProxy && !isSafeBlobUrl) {
+      throw new BadRequestException('Invalid Vercel Blob submission path');
+    }
+
+    const normalizedType = dto.fileType.trim().toUpperCase();
+    const fileSize = typeof dto.fileSize === 'number' ? dto.fileSize : 0;
+    const rotationDegrees = typeof dto.rotationDegrees === 'number' ? dto.rotationDegrees : 0;
+
+    let submission;
+    if (existing) {
+      submission = await this.prisma.submission.update({
+        where: { id: existing.id },
+        data: {
+          originalFilePath: cleanPath,
+          fileType: normalizedType,
+          fileSize,
+          rotationDegrees,
+          status: 'PENDING',
+          failureReason: null,
+          submittedAt: new Date(),
+        },
+      });
+    } else {
+      submission = await this.prisma.submission.create({
+        data: {
+          examId,
+          studentId,
+          originalFilePath: cleanPath,
+          fileType: normalizedType,
+          fileSize,
+          rotationDegrees,
+          status: 'PENDING',
+        },
+      });
+    }
+
+    await this.prisma.examAssignment.update({
+      where: { examId_studentId: { examId, studentId } },
+      data: { status: 'SUBMITTED' },
+    });
+
+    const job = await this.prisma.processingJob.create({
+      data: {
+        submissionId: submission.id,
+        status: 'QUEUED',
+      },
+    });
+
+    return {
+      message: 'Sheet submitted successfully via Vercel Blob',
+      submissionId: submission.id,
+      jobId: job.id,
+      status: submission.status,
+    };
   }
 
   async getSubmissionsForExam(slugOrExamId: string) {
