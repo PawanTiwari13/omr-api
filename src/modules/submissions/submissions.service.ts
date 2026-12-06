@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { OMRProcessingService } from '../omr-processing/omr-processing.service';
-import * as fs from 'fs';
+import { StorageService } from '../storage/storage.service';
 import * as path from 'path';
 
 @Injectable()
@@ -14,6 +14,7 @@ export class SubmissionsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly omrProcessing: OMRProcessingService,
+    private readonly storage: StorageService,
   ) {}
 
   async submitOMRSheet(
@@ -59,14 +60,20 @@ export class SubmissionsService {
       throw new BadRequestException(`Unsupported file format .${ext}. Allowed: PDF, JPG, JPEG, PNG`);
     }
 
-    const uploadsDir = path.resolve(process.cwd(), 'uploads', 'submissions');
-    if (!fs.existsSync(uploadsDir)) {
-      fs.mkdirSync(uploadsDir, { recursive: true });
-    }
-
+    const mimeMap: Record<string, string> = {
+      pdf: 'application/pdf',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      png: 'image/png',
+    };
+    const contentType = file.mimetype || mimeMap[ext] || 'application/octet-stream';
     const safeFilename = `${exam.code}_${studentId}_${Date.now()}.${ext}`;
-    const targetFilePath = path.join(uploadsDir, safeFilename);
-    fs.writeFileSync(targetFilePath, file.buffer);
+    const storedFilePath = await this.storage.uploadBuffer(
+      file.buffer,
+      `submissions/${safeFilename}`,
+      contentType,
+      `uploads/submissions/${safeFilename}`,
+    );
 
     // Create or update Submission record in DB
     let submission;
@@ -74,7 +81,7 @@ export class SubmissionsService {
       submission = await this.prisma.submission.update({
         where: { id: existing.id },
         data: {
-          originalFilePath: targetFilePath.replace(/\\/g, '/'),
+          originalFilePath: storedFilePath,
           fileType: ext.toUpperCase(),
           fileSize: file.size,
           rotationDegrees: rotationDegrees || 0,
@@ -88,7 +95,7 @@ export class SubmissionsService {
         data: {
           examId,
           studentId,
-          originalFilePath: targetFilePath.replace(/\\/g, '/'),
+          originalFilePath: storedFilePath,
           fileType: ext.toUpperCase(),
           fileSize: file.size,
           rotationDegrees: rotationDegrees || 0,

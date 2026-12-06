@@ -44,17 +44,19 @@ export class OMRProcessingService {
   private readonly engineMainScript: string;
 
   constructor(private readonly configService: ConfigService) {
-    // Resolve python path
+    // Resolve python path (supports both Windows local venv and Linux Render/Docker environments)
     const configuredPython = this.configService.get<string>('PYTHON_PATH', 'venv/Scripts/python.exe');
     const possiblePaths = [
-      path.resolve(process.cwd(), configuredPython),
+      configuredPython.startsWith('/') ? configuredPython : path.resolve(process.cwd(), configuredPython),
+      path.resolve(process.cwd(), '.venv/bin/python'),
+      path.resolve(process.cwd(), 'venv/bin/python'),
       path.resolve(process.cwd(), 'backend', configuredPython),
       path.resolve(process.cwd(), 'backend/venv/Scripts/python.exe'),
       path.resolve(process.cwd(), 'venv/Scripts/python.exe'),
-      'python',
+      '/usr/bin/python3',
     ];
 
-    let foundPython = 'python';
+    let foundPython = process.platform === 'win32' ? 'python' : 'python3';
     for (const p of possiblePaths) {
       if (fs.existsSync(p)) {
         foundPython = p;

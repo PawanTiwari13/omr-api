@@ -1,7 +1,10 @@
 import { Injectable, NotFoundException, BadRequestException, Logger } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { OMRProcessingService } from '../omr-processing/omr-processing.service';
+import { StorageService } from '../storage/storage.service';
 import { OverrideResponseDto } from './dto/override-response.dto';
+import * as path from 'path';
+import * as fs from 'fs';
 
 @Injectable()
 export class EvaluationsService {
@@ -10,6 +13,7 @@ export class EvaluationsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly omrProcessing: OMRProcessingService,
+    private readonly storage: StorageService,
   ) {}
 
   /**
@@ -52,11 +56,31 @@ export class EvaluationsService {
       },
     });
 
+    let materializedCleanup: (() => void) | null = null;
     try {
       const startTime = Date.now();
+      // Materialize Vercel Blob URL (or local file) to a readable local file path for Python OpenCV
+      const materialized = await this.storage.materializeToLocalFile(
+        submission.originalFilePath,
+        (submission.fileType || 'png').toLowerCase(),
+      );
+      materializedCleanup = materialized.cleanup;
+
       // Execute Python OMR engine
-      const omrResult = await this.omrProcessing.processOMRSheet(submission.originalFilePath);
+      const omrResult = await this.omrProcessing.processOMRSheet(materialized.localPath);
       const durationMs = Date.now() - startTime;
+
+      // Persist annotated visual overlay image to Vercel Blob when enabled
+      if (omrResult.annotatedImagePath && fs.existsSync(omrResult.annotatedImagePath)) {
+        const overlayName = path.basename(omrResult.annotatedImagePath);
+        omrResult.annotatedImagePath = await this.storage.uploadLocalFile(
+          omrResult.annotatedImagePath,
+          `extracted/${overlayName}`,
+          'image/png',
+          `storage/extracted/${overlayName}`,
+          this.storage.isBlobEnabled(),
+        );
+      }
 
       // Extract set code (from QR or fallback to A)
       const detectedSet = omrResult.sheetMetadata?.setCode || 'A';
@@ -175,6 +199,10 @@ export class EvaluationsService {
       });
 
       throw err;
+    } finally {
+      if (materializedCleanup) {
+        materializedCleanup();
+      }
     }
   }
 

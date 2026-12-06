@@ -1,15 +1,19 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { OMRProcessingService } from '../omr-processing/omr-processing.service';
+import { StorageService } from '../storage/storage.service';
 import { toWebStoragePath } from '../../common/utils/storage-path.util';
 import * as path from 'path';
+import * as os from 'os';
+import * as fs from 'fs';
 
 @Injectable()
 export class OMRTemplatesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly omrProcessing: OMRProcessingService,
-  ) {}
+    private readonly storage: StorageService,
+  ) { }
 
   async generateTemplate(slugOrExamId: string, setCode: string = 'A', instructorId: string) {
     const examId = await this.prisma.resolveExamId(slugOrExamId);
@@ -21,7 +25,16 @@ export class OMRTemplatesService {
     const totalQuestions = exam.totalQuestions || 50;
     const sheetCode = `OMR-${exam.code}-${setCode}-001`;
 
-    const storageTemplatesDir = path.resolve(process.cwd(), 'storage', 'templates');
+    // Use OS tmpdir when uploading directly to Vercel Blob; local storage/templates otherwise
+    const useBlob = this.storage.isBlobEnabled();
+    const outputDir = useBlob
+      ? path.join(os.tmpdir(), 'smart-omr-templates')
+      : path.resolve(process.cwd(), 'storage', 'templates');
+
+    if (!fs.existsSync(outputDir)) {
+      fs.mkdirSync(outputDir, { recursive: true });
+    }
+
     const genResult = await this.omrProcessing.generateTemplate({
       examId: exam.id,
       examTitle: exam.title,
@@ -29,20 +42,42 @@ export class OMRTemplatesService {
       setCode,
       sheetCode,
       totalQuestions,
-      outputDir: storageTemplatesDir,
+      outputDir,
     });
+
+    const pdfFilename = path.basename(genResult.pdfPath);
+    const previewFilename = path.basename(genResult.previewImagePath);
+    const layoutFilename = path.basename(genResult.layoutJsonPath);
+
+    // Upload generated PDF, PNG preview, and layout JSON to Vercel Blob (or keep local relative path)
+    const storedPdfPath = await this.storage.uploadLocalFile(
+      genResult.pdfPath,
+      `templates/${pdfFilename}`,
+      'application/pdf',
+      `storage/templates/${pdfFilename}`,
+      useBlob,
+    );
+
+    const storedPreviewPath = await this.storage.uploadLocalFile(
+      genResult.previewImagePath,
+      `templates/${previewFilename}`,
+      'image/png',
+      `storage/templates/${previewFilename}`,
+      useBlob,
+    );
+
+    const storedLayoutPath = await this.storage.uploadLocalFile(
+      genResult.layoutJsonPath,
+      `templates/${layoutFilename}`,
+      'application/json',
+      `storage/templates/${layoutFilename}`,
+      useBlob,
+    );
 
     // Check if template record already exists
     let template = await this.prisma.oMRTemplate.findFirst({
       where: { examId },
     });
-
-    const relPdfPath =
-      toWebStoragePath(genResult.pdfPath, 'storage/templates') ||
-      `storage/templates/${path.basename(genResult.pdfPath)}`;
-    const relPreviewPath =
-      toWebStoragePath(genResult.previewImagePath, 'storage/templates') ||
-      `storage/templates/${path.basename(genResult.previewImagePath)}`;
 
     if (!template) {
       template = await this.prisma.oMRTemplate.create({
@@ -62,19 +97,24 @@ export class OMRTemplatesService {
           layoutConfig: JSON.stringify({
             canonicalWidth: 1654,
             canonicalHeight: 2339,
-            layoutJsonPath: genResult.layoutJsonPath,
+            layoutJsonPath: storedLayoutPath,
           }),
-          pdfPath: relPdfPath,
-          previewImagePath: relPreviewPath,
+          pdfPath: storedPdfPath,
+          previewImagePath: storedPreviewPath,
         },
       });
     } else {
       template = await this.prisma.oMRTemplate.update({
         where: { id: template.id },
         data: {
-          pdfPath: relPdfPath,
-          previewImagePath: relPreviewPath,
+          pdfPath: storedPdfPath,
+          previewImagePath: storedPreviewPath,
           questionCount: totalQuestions,
+          layoutConfig: JSON.stringify({
+            canonicalWidth: 1654,
+            canonicalHeight: 2339,
+            layoutJsonPath: storedLayoutPath,
+          }),
         },
       });
     }
@@ -102,7 +142,7 @@ export class OMRTemplatesService {
         action: 'OMR_TEMPLATE_GENERATED',
         entity: 'OMRTemplate',
         entityId: template.id,
-        details: JSON.stringify({ setCode, sheetCode, totalQuestions, pdfPath: relPdfPath }),
+        details: JSON.stringify({ setCode, sheetCode, totalQuestions, pdfPath: storedPdfPath }),
       },
     });
 
@@ -110,8 +150,8 @@ export class OMRTemplatesService {
       template,
       sheetCode,
       setCode,
-      pdfUrl: relPdfPath,
-      previewUrl: relPreviewPath,
+      pdfUrl: storedPdfPath,
+      previewUrl: storedPreviewPath,
     };
   }
 
@@ -131,4 +171,3 @@ export class OMRTemplatesService {
     }));
   }
 }
-

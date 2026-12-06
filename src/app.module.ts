@@ -11,10 +11,12 @@ import { SubmissionsModule } from './modules/submissions/submissions.module';
 import { EvaluationsModule } from './modules/evaluations/evaluations.module';
 import { ResultsModule } from './modules/results/results.module';
 import { UsersModule } from './modules/users/users.module';
+import { StorageModule } from './modules/storage/storage.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
+    StorageModule,
     AuthModule,
     ExamsModule,
     QuestionPapersModule,
